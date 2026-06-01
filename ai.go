@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -51,19 +50,7 @@ type OpenRouterResponse struct {
 	} `json:"choices"`
 }
 
-func RunAIBot(token string) {
-	bot, err := tgbotapi.NewBotAPI(token)
-	if err != nil {
-		log.Panicf("AI bot failed to initialize: %v", err)
-	}
-
-	log.Printf("Authorized on account %s (AI Bot)", bot.Self.UserName)
-
-	u := tgbotapi.NewUpdate(0)
-	u.Timeout = 60
-
-	updates := bot.GetUpdatesChan(u)
-
+func RunAIBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 	for update := range updates {
 		// Handle inline keyboard button callbacks
 		if update.CallbackQuery != nil {

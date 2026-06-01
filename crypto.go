@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 
@@ -19,19 +18,7 @@ type CoinGeckoResponse map[string]struct {
 	USD float64 `json:"usd"`
 }
 
-func RunCryptoBot(token string) {
-	bot, err := tgbotapi.NewBotAPI(token)
-	if err != nil {
-		log.Panicf("Crypto bot failed to initialize: %v", err)
-	}
-
-	log.Printf("Authorized on account %s (Crypto Bot)", bot.Self.UserName)
-
-	u := tgbotapi.NewUpdate(0)
-	u.Timeout = 60
-
-	updates := bot.GetUpdatesChan(u)
-
+func RunCryptoBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 	for update := range updates {
 		if update.Message == nil {
 			continue
@@ -78,7 +65,6 @@ func getCryptoPrice(ticker string) (float64, error) {
 	// Fallback to CoinGecko
 	cgTicker := strings.ToLower(ticker)
 	
-	// 1. Try CoinGecko Search API to get the correct ID
 	searchUrl := fmt.Sprintf("https://api.coingecko.com/api/v3/search?query=%s", cgTicker)
 	searchResp, err := http.Get(searchUrl)
 	var coinId string
@@ -93,7 +79,6 @@ func getCryptoPrice(ticker string) (float64, error) {
 				} `json:"coins"`
 			}
 			if err := json.Unmarshal(body, &searchData); err == nil && len(searchData.Coins) > 0 {
-				// We pick the first search result
 				coinId = searchData.Coins[0].Id
 			}
 		}
@@ -103,7 +88,6 @@ func getCryptoPrice(ticker string) (float64, error) {
 		coinId = cgTicker // fallback to using user input directly if search fails
 	}
 
-	// 2. Fetch price using CoinGecko ID
 	cgUrl := fmt.Sprintf("https://api.coingecko.com/api/v3/simple/price?ids=%s&vs_currencies=usd", coinId)
 	cgResp, err := http.Get(cgUrl)
 	if err != nil {
