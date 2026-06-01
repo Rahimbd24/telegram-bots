@@ -68,14 +68,11 @@ func main() {
 		cryptoUpdates := cryptoBot.ListenForWebhook("/crypto")
 		aiUpdates := aiBot.ListenForWebhook("/ai")
 
-		// Setup ping route for Keep-Alive
+		// Setup ping route for external monitors (e.g. UptimeRobot)
 		http.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte("OK"))
 		})
-
-		// Start self-pinger to prevent sleep
-		go keepAlive(webhookURL)
 
 		// Start handlers
 		go RunCryptoBotHandler(cryptoBot, cryptoUpdates)
@@ -111,24 +108,3 @@ func main() {
 	}
 }
 
-func keepAlive(url string) {
-	if url == "" {
-		return
-	}
-	if !strings.HasSuffix(url, "/") {
-		url += "/"
-	}
-	pingURL := url + "ping"
-	
-	// Render sleeps after 15 minutes of inactivity. We ping every 14 minutes.
-	ticker := time.NewTicker(14 * time.Minute)
-	for range ticker.C {
-		resp, err := http.Get(pingURL)
-		if err != nil {
-			log.Printf("KeepAlive ping failed: %v", err)
-		} else {
-			resp.Body.Close()
-			log.Printf("KeepAlive ping sent to %s", pingURL)
-		}
-	}
-}
