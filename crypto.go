@@ -6,23 +6,30 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
-type CoinCapResponse struct {
-	Data []CoinCapAsset `json:"data"`
+type CoinPaprikaSearch struct {
+	Currencies []struct {
+		Id     string `json:"id"`
+		Name   string `json:"name"`
+		Symbol string `json:"symbol"`
+	} `json:"currencies"`
 }
 
-type CoinCapAsset struct {
-	Id                string `json:"id"`
-	Symbol            string `json:"symbol"`
-	Name              string `json:"name"`
-	PriceUsd          string `json:"priceUsd"`
-	ChangePercent24Hr string `json:"changePercent24Hr"`
+type CoinPaprikaTicker struct {
+	Id     string `json:"id"`
+	Name   string `json:"name"`
+	Symbol string `json:"symbol"`
+	Quotes struct {
+		USD struct {
+			Price            float64 `json:"price"`
+			PercentChange24h float64 `json:"percent_change_24h"`
+		} `json:"USD"`
+	} `json:"quotes"`
 }
 
 func RunCryptoBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
@@ -58,22 +65,22 @@ func handleCryptoCallback(bot *tgbotapi.BotAPI, query *tgbotapi.CallbackQuery) {
 	if strings.HasPrefix(data, "refresh_crypto:") {
 		coinId := strings.TrimPrefix(data, "refresh_crypto:")
 		
-		// Acknowledge the callback immediately to remove loading state from UI
+		// Acknowledge the callback immediately
 		bot.Request(tgbotapi.NewCallback(query.ID, "Refreshing data..."))
 		
-		asset, err := fetchCoinDataByID(coinId) // Fetch by exact ID for refresh
+		ticker, err := fetchCoinDataByID(coinId)
 		if err != nil {
 			return 
 		}
 
-		text := formatCryptoMessage(asset)
+		text := formatCryptoMessage(ticker)
 		
 		editMsg := tgbotapi.NewEditMessageText(query.Message.Chat.ID, query.Message.MessageID, text)
 		editMsg.ParseMode = "HTML"
 		
 		keyboard := tgbotapi.NewInlineKeyboardMarkup(
 			tgbotapi.NewInlineKeyboardRow(
-				tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh", "refresh_crypto:"+asset.Id),
+				tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh", "refresh_crypto:"+ticker.Id),
 			),
 		)
 		editMsg.ReplyMarkup = &keyboard
@@ -83,7 +90,7 @@ func handleCryptoCallback(bot *tgbotapi.BotAPI, query *tgbotapi.CallbackQuery) {
 }
 
 func handleCryptoMessage(bot *tgbotapi.BotAPI, chatID int64, query string) {
-	asset, err := searchCoinData(query)
+	ticker, err := searchCoinData(query)
 	if err != nil {
 		text := fmt.Sprintf("❌ <b>Not Found:</b> Sorry, I couldn't find any cryptocurrency matching <code>%s</code>. Please check the spelling.", query)
 		msg := tgbotapi.NewMessage(chatID, text)
@@ -92,14 +99,14 @@ func handleCryptoMessage(bot *tgbotapi.BotAPI, chatID int64, query string) {
 		return
 	}
 
-	text := formatCryptoMessage(asset)
+	text := formatCryptoMessage(ticker)
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ParseMode = "HTML"
 
 	// Add Refresh Button
 	keyboard := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh", "refresh_crypto:"+asset.Id),
+			tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh", "refresh_crypto:"+ticker.Id),
 		),
 	)
 	msg.ReplyMarkup = keyboard
@@ -107,38 +114,40 @@ func handleCryptoMessage(bot *tgbotapi.BotAPI, chatID int64, query string) {
 	bot.Send(msg)
 }
 
-func searchCoinData(query string) (*CoinCapAsset, error) {
+func searchCoinData(query string) (*CoinPaprikaTicker, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	safeQuery := url.QueryEscape(query)
-	// For search, we use the assets endpoint
-	apiURL := fmt.Sprintf("https://api.coincap.io/v2/assets?search=%s&limit=1", safeQuery)
 	
-	resp, err := http.Get(apiURL)
+	// 1. Search to get the exact ID
+	searchURL := fmt.Sprintf("https://api.coinpaprika.com/v1/search?q=%s&c=currencies&limit=1", safeQuery)
+	resp, err := http.Get(searchURL)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: %d", resp.StatusCode)
+		return nil, fmt.Errorf("search API error: %d", resp.StatusCode)
 	}
 
 	body, _ := io.ReadAll(resp.Body)
-	var data CoinCapResponse
-	if err := json.Unmarshal(body, &data); err != nil {
+	var searchData CoinPaprikaSearch
+	if err := json.Unmarshal(body, &searchData); err != nil {
 		return nil, err
 	}
 
-	if len(data.Data) == 0 {
+	if len(searchData.Currencies) == 0 {
 		return nil, fmt.Errorf("not found")
 	}
 
-	return &data.Data[0], nil
+	coinId := searchData.Currencies[0].Id
+
+	// 2. Fetch ticker using the ID
+	return fetchCoinDataByID(coinId)
 }
 
-func fetchCoinDataByID(id string) (*CoinCapAsset, error) {
-	// For refresh, we use the exact ID to ensure we don't do a fuzzy search again
-	apiURL := fmt.Sprintf("https://api.coincap.io/v2/assets/%s", id)
+func fetchCoinDataByID(id string) (*CoinPaprikaTicker, error) {
+	apiURL := fmt.Sprintf("https://api.coinpaprika.com/v1/tickers/%s", id)
 	
 	resp, err := http.Get(apiURL)
 	if err != nil {
@@ -147,23 +156,21 @@ func fetchCoinDataByID(id string) (*CoinCapAsset, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: %d", resp.StatusCode)
+		return nil, fmt.Errorf("ticker API error: %d", resp.StatusCode)
 	}
 
 	body, _ := io.ReadAll(resp.Body)
-	var data struct {
-		Data CoinCapAsset `json:"data"`
-	}
-	if err := json.Unmarshal(body, &data); err != nil {
+	var ticker CoinPaprikaTicker
+	if err := json.Unmarshal(body, &ticker); err != nil {
 		return nil, err
 	}
 
-	return &data.Data, nil
+	return &ticker, nil
 }
 
-func formatCryptoMessage(asset *CoinCapAsset) string {
-	price, _ := strconv.ParseFloat(asset.PriceUsd, 64)
-	change, _ := strconv.ParseFloat(asset.ChangePercent24Hr, 64)
+func formatCryptoMessage(ticker *CoinPaprikaTicker) string {
+	price := ticker.Quotes.USD.Price
+	change := ticker.Quotes.USD.PercentChange24h
 
 	var priceStr string
 	if price < 0.01 {
@@ -193,7 +200,7 @@ func formatCryptoMessage(asset *CoinCapAsset) string {
 💰 <b>Price:</b> <code>%s</code>
 %s <b>24h Change:</b> <code>%s</code>
 
-⏱ <i>Last Updated: %s</i>`, asset.Name, asset.Symbol, priceStr, trendIcon, changeStr, currentTime)
+⏱ <i>Last Updated: %s</i>`, ticker.Name, ticker.Symbol, priceStr, trendIcon, changeStr, currentTime)
 
 	return text
 }

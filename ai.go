@@ -34,6 +34,17 @@ func getUserModel(chatID int64) string {
 	return model
 }
 
+func getModelName(modelID string) string {
+	switch modelID {
+	case "nvidia/nemotron-3-super-120b-a12b:free":
+		return "Nemotron Super (120B)"
+	case "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free":
+		return "Nemotron Nano (30B)"
+	default:
+		return modelID
+	}
+}
+
 type OpenRouterRequest struct {
 	Model    string    `json:"model"`
 	Messages []Message `json:"messages"`
@@ -65,10 +76,12 @@ func RunAIBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 		if update.Message.IsCommand() {
 			switch update.Message.Command() {
 			case "start":
-				msg := tgbotapi.NewMessage(update.Message.Chat.ID, "Hello! I am an AI bot powered by OpenRouter. Ask me anything.\n\nUse /model to switch AI models.")
+				msg := tgbotapi.NewMessage(update.Message.Chat.ID, "👋 <b>Welcome to OpenRouter AI Bot!</b>\n\nAsk me any question and I will assist you.\n\n⚙️ <i>Use /model to switch between different AI models at any time.</i>")
+				msg.ParseMode = "HTML"
 				bot.Send(msg)
 			case "model":
-				msg := tgbotapi.NewMessage(update.Message.Chat.ID, "Select an AI model to chat with:")
+				msg := tgbotapi.NewMessage(update.Message.Chat.ID, "🤖 <b>Select an AI model to chat with:</b>")
+				msg.ParseMode = "HTML"
 				
 				keyboard := tgbotapi.NewInlineKeyboardMarkup(
 					tgbotapi.NewInlineKeyboardRow(
@@ -99,8 +112,9 @@ func handleCallbackQuery(bot *tgbotapi.BotAPI, query *tgbotapi.CallbackQuery) {
 		callback := tgbotapi.NewCallback(query.ID, "Model switched")
 		bot.Request(callback)
 
-		msg := tgbotapi.NewMessage(query.Message.Chat.ID, fmt.Sprintf("✅ Model successfully switched to: `%s`", modelID))
-		msg.ParseMode = "Markdown"
+		modelName := getModelName(modelID)
+		msg := tgbotapi.NewMessage(query.Message.Chat.ID, fmt.Sprintf("✅ <b>Model successfully switched!</b>\n\nYou are now chatting with: <code>%s</code>", modelName))
+		msg.ParseMode = "HTML"
 		bot.Send(msg)
 	}
 }
@@ -109,13 +123,19 @@ func handleAIMessage(bot *tgbotapi.BotAPI, chatID int64, text string) {
 	// Let the user know the bot is typing
 	bot.Send(tgbotapi.NewChatAction(chatID, tgbotapi.ChatTyping))
 
-	model := getUserModel(chatID)
-	reply, err := getAIResponse(text, model)
+	modelID := getUserModel(chatID)
+	modelName := getModelName(modelID)
+	
+	replyText, err := getAIResponse(text, modelID)
 	if err != nil {
-		reply = fmt.Sprintf("Sorry, I encountered an error: %v", err)
+		replyText = fmt.Sprintf("❌ <b>Sorry, I encountered an error:</b>\n<code>%v</code>", err)
 	}
 
-	msg := tgbotapi.NewMessage(chatID, reply)
+	// Format response beautifully
+	formattedResponse := fmt.Sprintf("%s\n\n━━━━━━━━━━━━━━━\n🤖 <b>Model:</b> <code>%s</code>\n⚙️ <i>Powered by OpenRouter</i>", replyText, modelName)
+
+	msg := tgbotapi.NewMessage(chatID, formattedResponse)
+	msg.ParseMode = "HTML"
 	bot.Send(msg)
 }
 
@@ -127,6 +147,9 @@ func getAIResponse(prompt string, model string) (string, error) {
 
 	reply, err := callOpenRouter(prompt, model, apiKey)
 	if err == nil && reply != "" {
+		// Escape HTML tags to prevent parsing errors in Telegram HTML mode
+		reply = strings.ReplaceAll(reply, "<", "&lt;")
+		reply = strings.ReplaceAll(reply, ">", "&gt;")
 		return reply, nil
 	}
 
@@ -155,8 +178,6 @@ func callOpenRouter(prompt, model, apiKey string) (string, error) {
 
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
-
-	// Set HTTP referrer and X-Title (OpenRouter recommends this)
 	req.Header.Set("HTTP-Referer", "https://github.com")
 	req.Header.Set("X-Title", "Telegram Bot")
 
