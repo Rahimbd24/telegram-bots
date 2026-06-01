@@ -272,8 +272,7 @@ func formatCryptoMessage(asset *CryptoAsset) string {
 	}
 
 	loc := time.FixedZone("BDT", 6*60*60)
-	// Adding milliseconds to show it updates instantly
-	currentTime := time.Now().In(loc).Format("02 Jan 2006, 03:04:05.000 PM")
+	currentTime := time.Now().In(loc).Format("02 Jan 2006, 03:04:05 PM")
 
 	text := fmt.Sprintf(`💎 <b>%s (%s)</b> 💎
 ━━━━━━━━━━━━━━━

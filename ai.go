@@ -120,9 +120,8 @@ func sendMainMenu(bot *tgbotapi.BotAPI, chatID int64, messageID int) {
 	msgText := fmt.Sprintf(`🤖 <b>OpenRouter AI Dashboard</b>
 ━━━━━━━━━━━━━━━
 ⚙️ <b>Current Model:</b> <code>%s</code>
-🧠 <b>Context Memory:</b> <code>%d/10 Messages</code>
 
-<i>Select an action below to manage your bot:</i>`, modelName, len(state.History))
+<i>Select an action below to manage your bot:</i>`, modelName)
 
 	keyboard := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
@@ -232,8 +231,7 @@ func handleAIMessage(bot *tgbotapi.BotAPI, chatID int64, text string) {
 		addMessageToHistory(chatID, Message{Role: "assistant", Content: replyText})
 	}
 
-	state = getUserState(chatID) // Fetch updated history
-	mdResponse := fmt.Sprintf("%s\n\n---\n🤖 *Model:* `%s`\n🧠 *Context:* `%d/10 Messages`", replyText, modelName, len(state.History))
+	mdResponse := fmt.Sprintf("%s\n\n---\n🤖 *Model:* `%s`", replyText, modelName)
 
 	msg := tgbotapi.NewMessage(chatID, mdResponse)
 	msg.ParseMode = "Markdown"
@@ -249,7 +247,7 @@ func handleAIMessage(bot *tgbotapi.BotAPI, chatID int64, text string) {
 	_, err = bot.Send(msg)
 	if err != nil {
 		// Fallback to plain text if Markdown fails
-		msg.Text = replyText + fmt.Sprintf("\n\n--- Model: %s | Context: %d/10", modelName, len(state.History))
+		msg.Text = replyText + fmt.Sprintf("\n\n--- Model: %s", modelName)
 		msg.ParseMode = ""
 		bot.Send(msg)
 	}
