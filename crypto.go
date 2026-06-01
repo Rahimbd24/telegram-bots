@@ -36,6 +36,33 @@ type CryptoAsset struct {
 
 func RunCryptoBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 	for update := range updates {
+		var chatID int64
+		if update.Message != nil {
+			chatID = update.Message.Chat.ID
+		} else if update.CallbackQuery != nil {
+			chatID = update.CallbackQuery.Message.Chat.ID
+		} else {
+			continue
+		}
+
+		if !isAuthenticated(chatID) {
+			if update.Message != nil {
+				if update.Message.Text == getBotPassword() {
+					authenticateUser(chatID)
+					msg := tgbotapi.NewMessage(chatID, "✅ <b>Password accepted!</b>\n\nWelcome to Crypto Bot. Send <code>/start</code> to begin.")
+					msg.ParseMode = "HTML"
+					bot.Send(msg)
+				} else {
+					msg := tgbotapi.NewMessage(chatID, "🔒 <b>Authentication Required</b>\n\nPlease enter the correct password to use this bot.")
+					msg.ParseMode = "HTML"
+					bot.Send(msg)
+				}
+			} else if update.CallbackQuery != nil {
+				bot.Request(tgbotapi.NewCallback(update.CallbackQuery.ID, "🔒 Authentication Required"))
+			}
+			continue
+		}
+
 		if update.CallbackQuery != nil {
 			go handleCryptoCallback(bot, update.CallbackQuery)
 			continue

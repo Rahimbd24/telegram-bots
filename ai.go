@@ -91,6 +91,33 @@ type OpenRouterResponse struct {
 
 func RunAIBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 	for update := range updates {
+		var chatID int64
+		if update.Message != nil {
+			chatID = update.Message.Chat.ID
+		} else if update.CallbackQuery != nil {
+			chatID = update.CallbackQuery.Message.Chat.ID
+		} else {
+			continue
+		}
+
+		if !isAuthenticated(chatID) {
+			if update.Message != nil {
+				if update.Message.Text == getBotPassword() {
+					authenticateUser(chatID)
+					msg := tgbotapi.NewMessage(chatID, "✅ *Password accepted!*\n\nWelcome to OpenRouter AI Bot. Send `/start` to open the Dashboard.")
+					msg.ParseMode = "Markdown"
+					bot.Send(msg)
+				} else {
+					msg := tgbotapi.NewMessage(chatID, "🔒 *Authentication Required*\n\nPlease enter the correct password to use this bot.")
+					msg.ParseMode = "Markdown"
+					bot.Send(msg)
+				}
+			} else if update.CallbackQuery != nil {
+				bot.Request(tgbotapi.NewCallback(update.CallbackQuery.ID, "🔒 Authentication Required"))
+			}
+			continue
+		}
+
 		if update.CallbackQuery != nil {
 			go handleAICallback(bot, update.CallbackQuery)
 			continue
