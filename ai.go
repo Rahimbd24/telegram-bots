@@ -101,37 +101,8 @@ func RunAIBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 		}
 
 		if update.Message.IsCommand() {
-			chatID := update.Message.Chat.ID
-			switch update.Message.Command() {
-			case "start":
-				state := getUserState(chatID)
-				modelName := getModelName(state.Model)
-				msgText := fmt.Sprintf("🤖 *Welcome to the AI Assistant!*\n\nI can remember our conversation context. Just send me a message to start chatting.\n\n⚙️ *Current Model:* `%s`\n🧠 *Context Memory:* `%d/10 Messages`\n\n👇 *Select a model below or use /new to start a new chat.*", modelName, len(state.History))
-				
-				msg := tgbotapi.NewMessage(chatID, msgText)
-				msg.ParseMode = "Markdown"
-				
-				keyboard := tgbotapi.NewInlineKeyboardMarkup(
-					tgbotapi.NewInlineKeyboardRow(
-						tgbotapi.NewInlineKeyboardButtonData("Nemotron Super (120B)", "aimodel:nvidia/nemotron-3-super-120b-a12b:free"),
-					),
-					tgbotapi.NewInlineKeyboardRow(
-						tgbotapi.NewInlineKeyboardButtonData("Nemotron Nano (30B)", "aimodel:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
-					),
-					tgbotapi.NewInlineKeyboardRow(
-						tgbotapi.NewInlineKeyboardButtonData("✨ New Chat (Clear Context)", "aiclear"),
-					),
-				)
-				msg.ReplyMarkup = keyboard
-				bot.Send(msg)
-				
-			case "model":
-				sendModelSelection(bot, chatID)
-			case "new", "clear":
-				clearHistory(chatID)
-				msg := tgbotapi.NewMessage(chatID, "✨ *New Chat Started!* Context memory cleared.")
-				msg.ParseMode = "Markdown"
-				bot.Send(msg)
+			if update.Message.Command() == "start" {
+				sendMainMenu(bot, update.Message.Chat.ID, 0)
 			}
 			continue
 		}
@@ -142,56 +113,106 @@ func RunAIBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 	}
 }
 
-func sendModelSelection(bot *tgbotapi.BotAPI, chatID int64) {
-	msg := tgbotapi.NewMessage(chatID, "⚙️ *Choose your AI Model:*")
-	msg.ParseMode = "Markdown"
+func sendMainMenu(bot *tgbotapi.BotAPI, chatID int64, messageID int) {
+	state := getUserState(chatID)
+	modelName := getModelName(state.Model)
 	
+	msgText := fmt.Sprintf(`🤖 <b>OpenRouter AI Dashboard</b>
+━━━━━━━━━━━━━━━
+⚙️ <b>Current Model:</b> <code>%s</code>
+🧠 <b>Context Memory:</b> <code>%d/10 Messages</code>
+
+<i>Select an action below to manage your bot:</i>`, modelName, len(state.History))
+
 	keyboard := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("Nemotron Super (120B)", "aimodel:nvidia/nemotron-3-super-120b-a12b:free"),
+			tgbotapi.NewInlineKeyboardButtonData("🤖 Switch AI Model", "aimenu:models"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("Nemotron Nano (30B)", "aimodel:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
+			tgbotapi.NewInlineKeyboardButtonData("✨ New Chat (Clear Memory)", "aiclear"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("❌ Close Menu", "aimenu:close"),
 		),
 	)
-	msg.ReplyMarkup = keyboard
-	bot.Send(msg)
+
+	if messageID == 0 {
+		msg := tgbotapi.NewMessage(chatID, msgText)
+		msg.ParseMode = "HTML"
+		msg.ReplyMarkup = keyboard
+		bot.Send(msg)
+	} else {
+		editMsg := tgbotapi.NewEditMessageText(chatID, messageID, msgText)
+		editMsg.ParseMode = "HTML"
+		editMsg.ReplyMarkup = &keyboard
+		bot.Send(editMsg)
+	}
+}
+
+func sendModelMenu(bot *tgbotapi.BotAPI, chatID int64, messageID int) {
+	state := getUserState(chatID)
+	
+	msgText := "⚙️ <b>Select your preferred AI Model:</b>"
+	
+	// Add a ✅ next to the active model
+	superText := "Nemotron Super (120B)"
+	if state.Model == "nvidia/nemotron-3-super-120b-a12b:free" {
+		superText = "✅ " + superText
+	}
+	
+	nanoText := "Nemotron Nano (30B)"
+	if state.Model == "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free" {
+		nanoText = "✅ " + nanoText
+	}
+
+	keyboard := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData(superText, "aimodel:nvidia/nemotron-3-super-120b-a12b:free"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData(nanoText, "aimodel:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("🔙 Back to Dashboard", "aimenu:main"),
+		),
+	)
+
+	editMsg := tgbotapi.NewEditMessageText(chatID, messageID, msgText)
+	editMsg.ParseMode = "HTML"
+	editMsg.ReplyMarkup = &keyboard
+	bot.Send(editMsg)
 }
 
 func handleAICallback(bot *tgbotapi.BotAPI, query *tgbotapi.CallbackQuery) {
 	data := query.Data
-	
-	if strings.HasPrefix(data, "aimodel:") {
-		modelID := strings.TrimPrefix(data, "aimodel:")
-		setModel(query.Message.Chat.ID, modelID)
-		bot.Request(tgbotapi.NewCallback(query.ID, "Model switched!"))
+	chatID := query.Message.Chat.ID
+	messageID := query.Message.MessageID
 
-		state := getUserState(query.Message.Chat.ID)
-		modelName := getModelName(modelID)
+	if data == "aimenu:main" {
+		bot.Request(tgbotapi.NewCallback(query.ID, ""))
+		sendMainMenu(bot, chatID, messageID)
+	} else if data == "aimenu:models" {
+		bot.Request(tgbotapi.NewCallback(query.ID, ""))
+		sendModelMenu(bot, chatID, messageID)
+	} else if data == "aimenu:close" {
+		bot.Request(tgbotapi.NewCallback(query.ID, "Menu closed"))
+		// Delete the menu message
+		deleteMsg := tgbotapi.NewDeleteMessage(chatID, messageID)
+		bot.Send(deleteMsg)
+	} else if data == "aimenu:open_new" {
+		bot.Request(tgbotapi.NewCallback(query.ID, "Opening Dashboard..."))
+		sendMainMenu(bot, chatID, 0) // send as new message
+	} else if strings.HasPrefix(data, "aimodel:") {
+		modelID := strings.TrimPrefix(data, "aimodel:")
+		setModel(chatID, modelID)
 		
-		// If the original message was the /start message, update it in-place
-		if strings.Contains(query.Message.Text, "Welcome to the AI Assistant") {
-			msgText := fmt.Sprintf("🤖 *Welcome to the AI Assistant!*\n\nI can remember our conversation context. Just send me a message to start chatting.\n\n⚙️ *Current Model:* `%s`\n🧠 *Context Memory:* `%d/10 Messages`\n\n👇 *Select a model below or use /new to start a new chat.*", modelName, len(state.History))
-			editMsg := tgbotapi.NewEditMessageText(query.Message.Chat.ID, query.Message.MessageID, msgText)
-			editMsg.ParseMode = "Markdown"
-			editMsg.ReplyMarkup = query.Message.ReplyMarkup
-			bot.Send(editMsg)
-		} else {
-			// Otherwise just replace the "Choose your AI model" message
-			msg := tgbotapi.NewEditMessageText(query.Message.Chat.ID, query.Message.MessageID, fmt.Sprintf("✅ *Model Switched*\n\nYou are now chatting with: `%s`", modelName))
-			msg.ParseMode = "Markdown"
-			bot.Send(msg)
-		}
+		bot.Request(tgbotapi.NewCallback(query.ID, "✅ Model switched successfully!"))
+		sendMainMenu(bot, chatID, messageID) // Return to main menu
 		
 	} else if data == "aiclear" {
-		clearHistory(query.Message.Chat.ID)
-		bot.Request(tgbotapi.NewCallback(query.ID, "New Chat Started"))
-		msg := tgbotapi.NewMessage(query.Message.Chat.ID, "✨ *New Chat Started!* Context memory cleared.")
-		msg.ParseMode = "Markdown"
-		bot.Send(msg)
-	} else if data == "aisettings" {
-		bot.Request(tgbotapi.NewCallback(query.ID, "Settings"))
-		sendModelSelection(bot, query.Message.Chat.ID)
+		clearHistory(chatID)
+		bot.Request(tgbotapi.NewCallback(query.ID, "✨ Context memory cleared!"))
+		sendMainMenu(bot, chatID, messageID) // Update main menu to reflect 0/10 memory
 	}
 }
 
@@ -211,23 +232,23 @@ func handleAIMessage(bot *tgbotapi.BotAPI, chatID int64, text string) {
 		addMessageToHistory(chatID, Message{Role: "assistant", Content: replyText})
 	}
 
-	state = getUserState(chatID) // Fetch state again to get updated history length
+	state = getUserState(chatID) // Fetch updated history
 	mdResponse := fmt.Sprintf("%s\n\n---\n🤖 *Model:* `%s`\n🧠 *Context:* `%d/10 Messages`", replyText, modelName, len(state.History))
 
 	msg := tgbotapi.NewMessage(chatID, mdResponse)
 	msg.ParseMode = "Markdown"
 
+	// Only 1 inline button to open the dashboard cleanly
 	keyboard := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("✨ New Chat", "aiclear"),
-			tgbotapi.NewInlineKeyboardButtonData("⚙️ Switch Model", "aisettings"),
+			tgbotapi.NewInlineKeyboardButtonData("⚙️ Open Bot Menu", "aimenu:open_new"),
 		),
 	)
 	msg.ReplyMarkup = keyboard
 
 	_, err = bot.Send(msg)
 	if err != nil {
-		// Fallback to plain text if Markdown parsing fails due to unclosed tags
+		// Fallback to plain text if Markdown fails
 		msg.Text = replyText + fmt.Sprintf("\n\n--- Model: %s | Context: %d/10", modelName, len(state.History))
 		msg.ParseMode = ""
 		bot.Send(msg)
