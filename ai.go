@@ -13,25 +13,53 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
-var userModels = struct {
-	sync.RWMutex
-	m map[int64]string
-}{m: make(map[int64]string)}
-
-func setUserModel(chatID int64, model string) {
-	userModels.Lock()
-	defer userModels.Unlock()
-	userModels.m[chatID] = model
+type AIState struct {
+	Model   string
+	History []Message
 }
 
-func getUserModel(chatID int64) string {
-	userModels.RLock()
-	defer userModels.RUnlock()
-	model, ok := userModels.m[chatID]
+var userStates = struct {
+	sync.RWMutex
+	m map[int64]*AIState
+}{m: make(map[int64]*AIState)}
+
+func getUserState(chatID int64) *AIState {
+	userStates.Lock()
+	defer userStates.Unlock()
+	state, ok := userStates.m[chatID]
 	if !ok {
-		return "nvidia/nemotron-3-super-120b-a12b:free" // Default model
+		state = &AIState{
+			Model:   "nvidia/nemotron-3-super-120b-a12b:free",
+			History: make([]Message, 0),
+		}
+		userStates.m[chatID] = state
 	}
-	return model
+	return state
+}
+
+func addMessageToHistory(chatID int64, msg Message) {
+	state := getUserState(chatID)
+	userStates.Lock()
+	defer userStates.Unlock()
+	
+	state.History = append(state.History, msg)
+	if len(state.History) > 10 { // Keep last 10 messages for context
+		state.History = state.History[1:]
+	}
+}
+
+func clearHistory(chatID int64) {
+	state := getUserState(chatID)
+	userStates.Lock()
+	defer userStates.Unlock()
+	state.History = make([]Message, 0)
+}
+
+func setModel(chatID int64, model string) {
+	state := getUserState(chatID)
+	userStates.Lock()
+	defer userStates.Unlock()
+	state.Model = model
 }
 
 func getModelName(modelID string) string {
@@ -63,9 +91,8 @@ type OpenRouterResponse struct {
 
 func RunAIBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 	for update := range updates {
-		// Handle inline keyboard button callbacks
 		if update.CallbackQuery != nil {
-			go handleCallbackQuery(bot, update.CallbackQuery)
+			go handleAICallback(bot, update.CallbackQuery)
 			continue
 		}
 
@@ -76,22 +103,15 @@ func RunAIBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 		if update.Message.IsCommand() {
 			switch update.Message.Command() {
 			case "start":
-				msg := tgbotapi.NewMessage(update.Message.Chat.ID, "👋 <b>Welcome to OpenRouter AI Bot!</b>\n\nAsk me any question and I will assist you.\n\n⚙️ <i>Use /model to switch between different AI models at any time.</i>")
-				msg.ParseMode = "HTML"
+				msg := tgbotapi.NewMessage(update.Message.Chat.ID, "🤖 *Welcome to the AI Assistant!*\n\nI can remember our conversation context. Just send me a message to start chatting.\n\nUse /model to switch models or /clear to reset conversation history.")
+				msg.ParseMode = "Markdown"
 				bot.Send(msg)
 			case "model":
-				msg := tgbotapi.NewMessage(update.Message.Chat.ID, "🤖 <b>Select an AI model to chat with:</b>")
-				msg.ParseMode = "HTML"
-				
-				keyboard := tgbotapi.NewInlineKeyboardMarkup(
-					tgbotapi.NewInlineKeyboardRow(
-						tgbotapi.NewInlineKeyboardButtonData("Nemotron Super (120B)", "model:nvidia/nemotron-3-super-120b-a12b:free"),
-					),
-					tgbotapi.NewInlineKeyboardRow(
-						tgbotapi.NewInlineKeyboardButtonData("Nemotron Nano (30B)", "model:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
-					),
-				)
-				msg.ReplyMarkup = keyboard
+				sendModelSelection(bot, update.Message.Chat.ID)
+			case "clear":
+				clearHistory(update.Message.Chat.ID)
+				msg := tgbotapi.NewMessage(update.Message.Chat.ID, "🧹 *Conversation history cleared!* We can start fresh.")
+				msg.ParseMode = "Markdown"
 				bot.Send(msg)
 			}
 			continue
@@ -103,83 +123,105 @@ func RunAIBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
 	}
 }
 
-func handleCallbackQuery(bot *tgbotapi.BotAPI, query *tgbotapi.CallbackQuery) {
-	data := query.Data
-	if strings.HasPrefix(data, "model:") {
-		modelID := strings.TrimPrefix(data, "model:")
-		setUserModel(query.Message.Chat.ID, modelID)
-		
-		callback := tgbotapi.NewCallback(query.ID, "Model switched")
-		bot.Request(callback)
+func sendModelSelection(bot *tgbotapi.BotAPI, chatID int64) {
+	msg := tgbotapi.NewMessage(chatID, "⚙️ *Choose your AI Model:*")
+	msg.ParseMode = "Markdown"
+	
+	keyboard := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("Nemotron Super (120B)", "aimodel:nvidia/nemotron-3-super-120b-a12b:free"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("Nemotron Nano (30B)", "aimodel:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
+		),
+	)
+	msg.ReplyMarkup = keyboard
+	bot.Send(msg)
+}
 
-		modelName := getModelName(modelID)
-		msg := tgbotapi.NewMessage(query.Message.Chat.ID, fmt.Sprintf("✅ <b>Model successfully switched!</b>\n\nYou are now chatting with: <code>%s</code>", modelName))
-		msg.ParseMode = "HTML"
+func handleAICallback(bot *tgbotapi.BotAPI, query *tgbotapi.CallbackQuery) {
+	data := query.Data
+	
+	if strings.HasPrefix(data, "aimodel:") {
+		modelID := strings.TrimPrefix(data, "aimodel:")
+		setModel(query.Message.Chat.ID, modelID)
+		
+		bot.Request(tgbotapi.NewCallback(query.ID, "Model switched!"))
+
+		msg := tgbotapi.NewEditMessageText(query.Message.Chat.ID, query.Message.MessageID, fmt.Sprintf("✅ *Model Switched*\n\nYou are now chatting with: `%s`", getModelName(modelID)))
+		msg.ParseMode = "Markdown"
 		bot.Send(msg)
+	} else if data == "aiclear" {
+		clearHistory(query.Message.Chat.ID)
+		bot.Request(tgbotapi.NewCallback(query.ID, "History Cleared"))
+		
+		msg := tgbotapi.NewMessage(query.Message.Chat.ID, "🧹 *Context Cleared!* Starting fresh.")
+		msg.ParseMode = "Markdown"
+		bot.Send(msg)
+	} else if data == "aisettings" {
+		bot.Request(tgbotapi.NewCallback(query.ID, "Settings"))
+		sendModelSelection(bot, query.Message.Chat.ID)
 	}
 }
 
 func handleAIMessage(bot *tgbotapi.BotAPI, chatID int64, text string) {
-	// Let the user know the bot is typing
 	bot.Send(tgbotapi.NewChatAction(chatID, tgbotapi.ChatTyping))
 
-	modelID := getUserModel(chatID)
+	addMessageToHistory(chatID, Message{Role: "user", Content: text})
+
+	state := getUserState(chatID)
+	modelID := state.Model
 	modelName := getModelName(modelID)
 	
-	replyText, err := getAIResponse(text, modelID)
+	replyText, err := getAIResponse(state.History, modelID)
 	if err != nil {
-		replyText = fmt.Sprintf("❌ <b>Sorry, I encountered an error:</b>\n<code>%v</code>", err)
+		replyText = fmt.Sprintf("❌ *Error:* `%v`", err)
+	} else {
+		addMessageToHistory(chatID, Message{Role: "assistant", Content: replyText})
 	}
 
-	// Format response beautifully
-	formattedResponse := fmt.Sprintf("%s\n\n━━━━━━━━━━━━━━━\n🤖 <b>Model:</b> <code>%s</code>\n⚙️ <i>Powered by OpenRouter</i>", replyText, modelName)
+	mdResponse := fmt.Sprintf("%s\n\n---\n🤖 *Model:* `%s`", replyText, modelName)
 
-	msg := tgbotapi.NewMessage(chatID, formattedResponse)
-	msg.ParseMode = "HTML"
-	bot.Send(msg)
+	msg := tgbotapi.NewMessage(chatID, mdResponse)
+	msg.ParseMode = "Markdown" // Natively support AI markdown
+
+	keyboard := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("🧹 Clear Context", "aiclear"),
+			tgbotapi.NewInlineKeyboardButtonData("⚙️ Switch Model", "aisettings"),
+		),
+	)
+	msg.ReplyMarkup = keyboard
+
+	_, err = bot.Send(msg)
+	if err != nil {
+		// Fallback to plain text if Markdown parsing fails due to unclosed tags
+		msg.Text = replyText + "\n\n--- Model: " + modelName
+		msg.ParseMode = ""
+		bot.Send(msg)
+	}
 }
 
-func getAIResponse(prompt string, model string) (string, error) {
+func getAIResponse(messages []Message, model string) (string, error) {
 	apiKey := os.Getenv("OPENROUTER_API_KEY")
 	if apiKey == "" {
 		return "", fmt.Errorf("OPENROUTER_API_KEY is not set")
 	}
 
-	reply, err := callOpenRouter(prompt, model, apiKey)
-	if err == nil && reply != "" {
-		// Escape HTML tags to prevent parsing errors in Telegram HTML mode
-		reply = strings.ReplaceAll(reply, "<", "&lt;")
-		reply = strings.ReplaceAll(reply, ">", "&gt;")
-		return reply, nil
-	}
-
-	return "", fmt.Errorf("API request failed: %v", err)
-}
-
-func callOpenRouter(prompt, model, apiKey string) (string, error) {
 	url := "https://openrouter.ai/api/v1/chat/completions"
 
 	reqBody := OpenRouterRequest{
-		Model: model,
-		Messages: []Message{
-			{Role: "user", Content: prompt},
-		},
+		Model:    model,
+		Messages: messages,
 	}
 
-	jsonBody, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", err
-	}
+	jsonBody, _ := json.Marshal(reqBody)
 
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonBody))
-	if err != nil {
-		return "", err
-	}
-
+	req, _ := http.NewRequest("POST", url, bytes.NewBuffer(jsonBody))
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("HTTP-Referer", "https://github.com")
-	req.Header.Set("X-Title", "Telegram Bot")
+	req.Header.Set("X-Title", "Telegram AI Bot")
 
 	client := &http.Client{}
 	resp, err := client.Do(req)
@@ -189,19 +231,16 @@ func callOpenRouter(prompt, model, apiKey string) (string, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("API returned status %d", resp.StatusCode)
 	}
 
 	var orResp OpenRouterResponse
 	body, _ := io.ReadAll(resp.Body)
-	if err := json.Unmarshal(body, &orResp); err != nil {
-		return "", err
-	}
+	json.Unmarshal(body, &orResp)
 
 	if len(orResp.Choices) > 0 {
 		return orResp.Choices[0].Message.Content, nil
 	}
 
-	return "", fmt.Errorf("no choices returned from API")
+	return "", fmt.Errorf("no response from AI")
 }

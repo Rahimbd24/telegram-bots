@@ -12,24 +12,26 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
+type CryptoCompareResponse struct {
+	USD float64 `json:"USD"`
+}
+
+type CoinGeckoResponse map[string]struct {
+	USD float64 `json:"usd"`
+}
+
 type CoinPaprikaSearch struct {
 	Currencies []struct {
-		Id     string `json:"id"`
 		Name   string `json:"name"`
 		Symbol string `json:"symbol"`
 	} `json:"currencies"`
 }
 
-type CoinPaprikaTicker struct {
-	Id     string `json:"id"`
-	Name   string `json:"name"`
-	Symbol string `json:"symbol"`
-	Quotes struct {
-		USD struct {
-			Price            float64 `json:"price"`
-			PercentChange24h float64 `json:"percent_change_24h"`
-		} `json:"USD"`
-	} `json:"quotes"`
+type CryptoAsset struct {
+	Symbol   string
+	Name     string
+	PriceUsd float64
+	Provider string
 }
 
 func RunCryptoBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) {
@@ -44,7 +46,7 @@ func RunCryptoBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) 
 		}
 
 		if update.Message.IsCommand() && update.Message.Command() == "start" {
-			msg := tgbotapi.NewMessage(update.Message.Chat.ID, "👋 <b>Welcome to the Professional Crypto Price Bot!</b>\n\nSend me any cryptocurrency name or ticker (e.g., <code>BTC</code>, <code>Bitcoin</code>, <code>/eth</code>, <code>doge</code>) to get its real-time price.")
+			msg := tgbotapi.NewMessage(update.Message.Chat.ID, "👋 <b>Welcome to the Real-Time Crypto Price Bot!</b>\n\nSend me any cryptocurrency name or ticker (e.g., <code>BTC</code>, <code>Bitcoin</code>, <code>/eth</code>, <code>doge</code>) to get its real-time price.")
 			msg.ParseMode = "HTML"
 			bot.Send(msg)
 			continue
@@ -52,7 +54,7 @@ func RunCryptoBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) 
 
 		if update.Message.Text != "" {
 			query := strings.TrimSpace(update.Message.Text)
-			query = strings.TrimPrefix(query, "/") // Handle /btc, /bitcoin
+			query = strings.TrimPrefix(query, "/")
 			if query != "" {
 				go handleCryptoMessage(bot, update.Message.Chat.ID, query)
 			}
@@ -63,24 +65,22 @@ func RunCryptoBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) 
 func handleCryptoCallback(bot *tgbotapi.BotAPI, query *tgbotapi.CallbackQuery) {
 	data := query.Data
 	if strings.HasPrefix(data, "refresh_crypto:") {
-		coinId := strings.TrimPrefix(data, "refresh_crypto:")
+		queryText := strings.TrimPrefix(data, "refresh_crypto:")
+		bot.Request(tgbotapi.NewCallback(query.ID, "Fetching real-time price..."))
 		
-		// Acknowledge the callback immediately
-		bot.Request(tgbotapi.NewCallback(query.ID, "Refreshing data..."))
-		
-		ticker, err := fetchCoinDataByID(coinId)
+		asset, err := fetchCryptoRealTime(queryText)
 		if err != nil {
 			return 
 		}
 
-		text := formatCryptoMessage(ticker)
+		text := formatCryptoMessage(asset)
 		
 		editMsg := tgbotapi.NewEditMessageText(query.Message.Chat.ID, query.Message.MessageID, text)
 		editMsg.ParseMode = "HTML"
 		
 		keyboard := tgbotapi.NewInlineKeyboardMarkup(
 			tgbotapi.NewInlineKeyboardRow(
-				tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh", "refresh_crypto:"+ticker.Id),
+				tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh Real-Time", "refresh_crypto:"+queryText),
 			),
 		)
 		editMsg.ReplyMarkup = &keyboard
@@ -90,23 +90,22 @@ func handleCryptoCallback(bot *tgbotapi.BotAPI, query *tgbotapi.CallbackQuery) {
 }
 
 func handleCryptoMessage(bot *tgbotapi.BotAPI, chatID int64, query string) {
-	ticker, err := searchCoinData(query)
+	asset, err := fetchCryptoRealTime(query)
 	if err != nil {
-		text := fmt.Sprintf("❌ <b>Not Found:</b> Sorry, I couldn't find any cryptocurrency matching <code>%s</code>. Please check the spelling.", query)
+		text := fmt.Sprintf("❌ <b>Not Found:</b> Sorry, I couldn't fetch real-time price for <code>%s</code>. Please check the spelling.", query)
 		msg := tgbotapi.NewMessage(chatID, text)
 		msg.ParseMode = "HTML"
 		bot.Send(msg)
 		return
 	}
 
-	text := formatCryptoMessage(ticker)
+	text := formatCryptoMessage(asset)
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ParseMode = "HTML"
 
-	// Add Refresh Button
 	keyboard := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh", "refresh_crypto:"+ticker.Id),
+			tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh Real-Time", "refresh_crypto:"+query), 
 		),
 	)
 	msg.ReplyMarkup = keyboard
@@ -114,93 +113,129 @@ func handleCryptoMessage(bot *tgbotapi.BotAPI, chatID int64, query string) {
 	bot.Send(msg)
 }
 
-func searchCoinData(query string) (*CoinPaprikaTicker, error) {
-	query = strings.ToLower(strings.TrimSpace(query))
-	safeQuery := url.QueryEscape(query)
-	
-	// 1. Search to get the exact ID
+func fetchCryptoRealTime(query string) (*CryptoAsset, error) {
+	// 1. Resolve Symbol and Name
+	symbol, name, err := resolveCrypto(query)
+	if err != nil {
+		return nil, err
+	}
+
+	// 2. Try CryptoCompare (Primary)
+	ccUrl := fmt.Sprintf("https://min-api.cryptocompare.com/data/price?fsym=%s&tsyms=USD", symbol)
+	resp, err := http.Get(ccUrl)
+	if err == nil {
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			var ccData CryptoCompareResponse
+			if err := json.Unmarshal(body, &ccData); err == nil && ccData.USD > 0 {
+				return &CryptoAsset{
+					Symbol:   symbol,
+					Name:     name,
+					PriceUsd: ccData.USD,
+					Provider: "CryptoCompare",
+				}, nil
+			}
+		}
+	}
+
+	// 3. Fallback to CoinGecko
+	cgId := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+	cgUrl := fmt.Sprintf("https://api.coingecko.com/api/v3/simple/price?ids=%s&vs_currencies=usd", cgId)
+	cgResp, err := http.Get(cgUrl)
+	if err == nil {
+		defer cgResp.Body.Close()
+		if cgResp.StatusCode == http.StatusOK {
+			body, _ := io.ReadAll(cgResp.Body)
+			var cgData CoinGeckoResponse
+			if err := json.Unmarshal(body, &cgData); err == nil {
+				if priceData, ok := cgData[cgId]; ok && priceData.USD > 0 {
+					return &CryptoAsset{
+						Symbol:   symbol,
+						Name:     name,
+						PriceUsd: priceData.USD,
+						Provider: "CoinGecko",
+					}, nil
+				}
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("failed to fetch from both Primary and Fallback APIs")
+}
+
+var popularCoins = map[string]struct{ Symbol, Name string }{
+	"btc": {"BTC", "Bitcoin"}, "bitcoin": {"BTC", "Bitcoin"},
+	"eth": {"ETH", "Ethereum"}, "ethereum": {"ETH", "Ethereum"},
+	"usdt": {"USDT", "Tether"}, "tether": {"USDT", "Tether"},
+	"bnb": {"BNB", "BNB"},
+	"sol": {"SOL", "Solana"}, "solana": {"SOL", "Solana"},
+	"xrp": {"XRP", "XRP"}, "ripple": {"XRP", "XRP"},
+	"usdc": {"USDC", "USDC"},
+	"ada": {"ADA", "Cardano"}, "cardano": {"ADA", "Cardano"},
+	"doge": {"DOGE", "Dogecoin"}, "dogecoin": {"DOGE", "Dogecoin"},
+	"shib": {"SHIB", "Shiba Inu"}, "shiba inu": {"SHIB", "Shiba Inu"},
+	"trx": {"TRX", "TRON"}, "tron": {"TRX", "TRON"},
+	"dot": {"DOT", "Polkadot"}, "polkadot": {"DOT", "Polkadot"},
+	"link": {"LINK", "Chainlink"}, "chainlink": {"LINK", "Chainlink"},
+	"matic": {"MATIC", "Polygon"}, "polygon": {"MATIC", "Polygon"},
+	"ltc": {"LTC", "Litecoin"}, "litecoin": {"LTC", "Litecoin"},
+	"bch": {"BCH", "Bitcoin Cash"}, "bitcoin cash": {"BCH", "Bitcoin Cash"},
+}
+
+func resolveCrypto(query string) (string, string, error) {
+	qLower := strings.ToLower(strings.TrimSpace(query))
+
+	// Fast path for popular coins (no extra API call)
+	if val, ok := popularCoins[qLower]; ok {
+		return val.Symbol, val.Name, nil
+	}
+
+	// Search API to resolve obscure queries
+	safeQuery := url.QueryEscape(qLower)
 	searchURL := fmt.Sprintf("https://api.coinpaprika.com/v1/search?q=%s&c=currencies&limit=1", safeQuery)
 	resp, err := http.Get(searchURL)
 	if err != nil {
-		return nil, err
+		return strings.ToUpper(qLower), query, nil
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("search API error: %d", resp.StatusCode)
+		return strings.ToUpper(qLower), query, nil
 	}
 
 	body, _ := io.ReadAll(resp.Body)
 	var searchData CoinPaprikaSearch
 	if err := json.Unmarshal(body, &searchData); err != nil {
-		return nil, err
+		return strings.ToUpper(qLower), query, nil
 	}
 
 	if len(searchData.Currencies) == 0 {
-		return nil, fmt.Errorf("not found")
+		return strings.ToUpper(qLower), query, nil
 	}
 
-	coinId := searchData.Currencies[0].Id
-
-	// 2. Fetch ticker using the ID
-	return fetchCoinDataByID(coinId)
+	return searchData.Currencies[0].Symbol, searchData.Currencies[0].Name, nil
 }
 
-func fetchCoinDataByID(id string) (*CoinPaprikaTicker, error) {
-	apiURL := fmt.Sprintf("https://api.coinpaprika.com/v1/tickers/%s", id)
-	
-	resp, err := http.Get(apiURL)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("ticker API error: %d", resp.StatusCode)
-	}
-
-	body, _ := io.ReadAll(resp.Body)
-	var ticker CoinPaprikaTicker
-	if err := json.Unmarshal(body, &ticker); err != nil {
-		return nil, err
-	}
-
-	return &ticker, nil
-}
-
-func formatCryptoMessage(ticker *CoinPaprikaTicker) string {
-	price := ticker.Quotes.USD.Price
-	change := ticker.Quotes.USD.PercentChange24h
-
+func formatCryptoMessage(asset *CryptoAsset) string {
 	var priceStr string
-	if price < 0.01 {
-		priceStr = fmt.Sprintf("$%.6f", price) // Show more decimals for cheap coins
-	} else if price < 1.0 {
-		priceStr = fmt.Sprintf("$%.4f", price)
+	if asset.PriceUsd < 0.01 {
+		priceStr = fmt.Sprintf("$%.6f", asset.PriceUsd)
+	} else if asset.PriceUsd < 1.0 {
+		priceStr = fmt.Sprintf("$%.4f", asset.PriceUsd)
 	} else {
-		priceStr = fmt.Sprintf("$%.2f", price)
+		priceStr = fmt.Sprintf("$%.2f", asset.PriceUsd)
 	}
 
-	var changeStr string
-	var trendIcon string
-	if change >= 0 {
-		changeStr = fmt.Sprintf("+%.2f%%", change)
-		trendIcon = "🟢"
-	} else {
-		changeStr = fmt.Sprintf("%.2f%%", change)
-		trendIcon = "🔴"
-	}
-
-	// BD Timezone (+6)
 	loc := time.FixedZone("BDT", 6*60*60)
 	currentTime := time.Now().In(loc).Format("02 Jan 2006, 03:04:05 PM")
 
-	text := fmt.Sprintf(`🌟 <b>%s (%s)</b> 🌟
+	text := fmt.Sprintf(`💎 <b>%s (%s)</b> 💎
 ━━━━━━━━━━━━━━━
-💰 <b>Price:</b> <code>%s</code>
-%s <b>24h Change:</b> <code>%s</code>
+💲 <b>Real-Time Price:</b> <code>%s</code>
+⚡ <i>Source: %s</i>
 
-⏱ <i>Last Updated: %s</i>`, ticker.Name, ticker.Symbol, priceStr, trendIcon, changeStr, currentTime)
+⏱ <i>Updated: %s</i>`, asset.Name, asset.Symbol, priceStr, asset.Provider, currentTime)
 
 	return text
 }
