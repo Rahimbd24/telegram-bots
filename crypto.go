@@ -64,28 +64,33 @@ func RunCryptoBotHandler(bot *tgbotapi.BotAPI, updates tgbotapi.UpdatesChannel) 
 
 func handleCryptoCallback(bot *tgbotapi.BotAPI, query *tgbotapi.CallbackQuery) {
 	data := query.Data
-	if strings.HasPrefix(data, "refresh_crypto:") {
-		queryText := strings.TrimPrefix(data, "refresh_crypto:")
-		bot.Request(tgbotapi.NewCallback(query.ID, "Fetching real-time price..."))
-		
-		asset, err := fetchCryptoRealTime(queryText)
-		if err != nil {
-			return 
-		}
+	if strings.HasPrefix(data, "rc:") {
+		parts := strings.Split(data, ":")
+		if len(parts) >= 4 {
+			symbol := parts[1]
+			name := parts[2]
+			provider := parts[3]
 
-		text := formatCryptoMessage(asset)
-		
-		editMsg := tgbotapi.NewEditMessageText(query.Message.Chat.ID, query.Message.MessageID, text)
-		editMsg.ParseMode = "HTML"
-		
-		keyboard := tgbotapi.NewInlineKeyboardMarkup(
-			tgbotapi.NewInlineKeyboardRow(
-				tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh Real-Time", "refresh_crypto:"+queryText),
-			),
-		)
-		editMsg.ReplyMarkup = &keyboard
-		
-		bot.Send(editMsg)
+			bot.Request(tgbotapi.NewCallback(query.ID, "Fetching real-time price..."))
+			
+			// Direct fetch skips the search/resolution latency
+			asset, err := fetchCryptoDirect(symbol, name, provider)
+			if err != nil {
+				return 
+			}
+
+			text := formatCryptoMessage(asset)
+			editMsg := tgbotapi.NewEditMessageText(query.Message.Chat.ID, query.Message.MessageID, text)
+			editMsg.ParseMode = "HTML"
+			
+			keyboard := tgbotapi.NewInlineKeyboardMarkup(
+				tgbotapi.NewInlineKeyboardRow(
+					tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh Real-Time", data),
+				),
+			)
+			editMsg.ReplyMarkup = &keyboard
+			bot.Send(editMsg)
+		}
 	}
 }
 
@@ -103,14 +108,53 @@ func handleCryptoMessage(bot *tgbotapi.BotAPI, chatID int64, query string) {
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ParseMode = "HTML"
 
+	callbackData := fmt.Sprintf("rc:%s:%s:%s", asset.Symbol, asset.Name, asset.Provider)
+	if len(callbackData) > 64 {
+		callbackData = callbackData[:64] // Safe limit
+	}
+
 	keyboard := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh Real-Time", "refresh_crypto:"+query), 
+			tgbotapi.NewInlineKeyboardButtonData("🔄 Refresh Real-Time", callbackData), 
 		),
 	)
 	msg.ReplyMarkup = keyboard
 
 	bot.Send(msg)
+}
+
+func fetchCryptoDirect(symbol, name, provider string) (*CryptoAsset, error) {
+	if provider == "CryptoCompare" {
+		ccUrl := fmt.Sprintf("https://min-api.cryptocompare.com/data/price?fsym=%s&tsyms=USD", symbol)
+		resp, err := http.Get(ccUrl)
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				body, _ := io.ReadAll(resp.Body)
+				var ccData CryptoCompareResponse
+				if err := json.Unmarshal(body, &ccData); err == nil && ccData.USD > 0 {
+					return &CryptoAsset{Symbol: symbol, Name: name, PriceUsd: ccData.USD, Provider: "CryptoCompare"}, nil
+				}
+			}
+		}
+	} else if provider == "CoinGecko" {
+		cgId := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+		cgUrl := fmt.Sprintf("https://api.coingecko.com/api/v3/simple/price?ids=%s&vs_currencies=usd", cgId)
+		cgResp, err := http.Get(cgUrl)
+		if err == nil {
+			defer cgResp.Body.Close()
+			if cgResp.StatusCode == http.StatusOK {
+				body, _ := io.ReadAll(cgResp.Body)
+				var cgData CoinGeckoResponse
+				if err := json.Unmarshal(body, &cgData); err == nil {
+					if priceData, ok := cgData[cgId]; ok && priceData.USD > 0 {
+						return &CryptoAsset{Symbol: symbol, Name: name, PriceUsd: priceData.USD, Provider: "CoinGecko"}, nil
+					}
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("direct fetch failed")
 }
 
 func fetchCryptoRealTime(query string) (*CryptoAsset, error) {
@@ -228,7 +272,8 @@ func formatCryptoMessage(asset *CryptoAsset) string {
 	}
 
 	loc := time.FixedZone("BDT", 6*60*60)
-	currentTime := time.Now().In(loc).Format("02 Jan 2006, 03:04:05 PM")
+	// Adding milliseconds to show it updates instantly
+	currentTime := time.Now().In(loc).Format("02 Jan 2006, 03:04:05.000 PM")
 
 	text := fmt.Sprintf(`💎 <b>%s (%s)</b> 💎
 ━━━━━━━━━━━━━━━
